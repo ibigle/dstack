@@ -31,6 +31,7 @@ use nix::unistd::Uid;
 use or_panic::ResultOrPanic;
 use ra_rpc::client::RaClient;
 use rand::seq::SliceRandom;
+use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -65,28 +66,13 @@ mod qemu;
 mod vm_info;
 mod workdir;
 
-fn signal_pidfd(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
-    // SAFETY: pidfd syscalls receive scalar arguments and a null siginfo pointer.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            fd,
-            signal,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
-        )
-    };
-    // SAFETY: fd was returned by pidfd_open and is owned by this function.
-    unsafe { libc::close(fd as libc::c_int) };
-    if result < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+fn signal_pidfd(pid: u32, signal: Signal) -> std::io::Result<()> {
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    pidfd_send_signal(pidfd_open(pid, PidfdFlags::empty())?, signal)?;
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
@@ -1037,7 +1023,7 @@ impl App {
         }
         if info.state.status.is_running() {
             let pid = info.state.pid.context("running VM launcher has no PID")?;
-            if let Err(error) = signal_pidfd(pid, libc::SIGTERM) {
+            if let Err(error) = signal_pidfd(pid, Signal::Term) {
                 warn!(id, %pid, %error, "failed to signal VM launcher gracefully; forcing shutdown");
                 return self.supervisor.stop(id).await;
             }
