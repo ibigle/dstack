@@ -95,10 +95,9 @@ fn main() -> Result<()> {
     #[cfg(unix)]
     if args.detach {
         // run in background
-        let ret = unsafe { libc::daemon(1, 0) };
-        if ret != 0 {
-            error!("Failed to run in background, error code: {ret}");
-            bail!("Failed to run in background, error code: {ret}");
+        if let Err(err) = nix::unistd::daemon(true, false) {
+            error!("failed to run in background: {err}");
+            bail!("failed to run in background: {err}");
         }
     }
     if let Err(err) = async_main(args) {
